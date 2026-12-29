@@ -112,9 +112,104 @@ body {
 
 		<script src="index.js"></script>
 		<script>
-const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":14730760,"index.wasm":1601076},"focusCanvas":true,"gdextensionLibs":["rust.wasm"],"godotPoolSize":4,"serviceWorker":"index.service.worker.js"};
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":14870196,"index.wasm":1601076},"focusCanvas":true,"gdextensionLibs":["rust.wasm"],"godotPoolSize":4,"serviceWorker":"index.service.worker.js"};
 const GODOT_THREADS_ENABLED = true;
 const engine = new Engine(GODOT_CONFIG);
+
+window.plannerFiles = {
+	choose(receive, limit) {
+		const input = document.createElement('input');
+		input.type = 'file';
+		input.accept = '.json,application/json';
+		input.onchange = async () => {
+			const file = input.files[0];
+			if (!file) return;
+			if (file.size > limit) {
+				receive(file.name, '', 'The file exceeds 16 MiB.');
+				return;
+			}
+			try {
+				const bytes = await file.arrayBuffer();
+				receive(file.name, new TextDecoder('utf-8', {fatal: true}).decode(bytes), '');
+			} catch {
+				receive(file.name, '', 'Could not read this file as UTF-8 text.');
+			}
+		};
+		input.click();
+	}
+};
+
+// Godot cancels canvas keydowns. Leave the browser's default action enabled
+// only for planner shortcuts, and consume the resulting native event once.
+window.plannerClipboard = (() => {
+	const canvas = document.getElementById('canvas');
+	const bridge = { handle: null, enabled: false, text: '' };
+	let pending = '';
+	let fallback;
+
+	function request(action, text) {
+		bridge.enabled = false;
+		if (bridge.handle) bridge.handle(action, text);
+		return bridge.enabled;
+	}
+
+	function finish() {
+		clearTimeout(fallback);
+		pending = '';
+		bridge.text = '';
+	}
+
+	window.addEventListener('keydown', event => {
+		if (event.target !== canvas || !(event.ctrlKey || event.metaKey) ||
+				event.altKey || event.shiftKey || !bridge.handle) return;
+		const key = event.key.toLowerCase();
+		if (key !== 'c' && key !== 'v') return;
+		const action = key === 'c' ? 'copy' : 'paste';
+		finish();
+		if (!request(action === 'copy' ? 'copy' : 'prepare')) return;
+		event.stopImmediatePropagation();
+		if (action === 'copy' && !bridge.text) {
+			event.preventDefault();
+			return;
+		}
+		pending = action;
+		// Some browser or embedding policies suppress the native event.
+		fallback = setTimeout(() => {
+			if (pending === 'paste') request('fallback');
+			else if (pending === 'copy' && navigator.clipboard?.writeText) {
+				navigator.clipboard.writeText(bridge.text).catch(() => {});
+			}
+			finish();
+		}, 250);
+	}, true);
+
+	window.addEventListener('copy', event => {
+		if (event.target !== canvas || !bridge.handle) return;
+		if (pending !== 'copy' && !request('copy')) return;
+		if (!bridge.text) return;
+		event.preventDefault();
+		event.stopImmediatePropagation();
+		if (event.clipboardData) event.clipboardData.setData('text/plain', bridge.text);
+		finish();
+	}, true);
+
+	window.addEventListener('paste', event => {
+		if (event.target !== canvas || !bridge.handle || !request('prepare')) return;
+		event.preventDefault();
+		event.stopImmediatePropagation();
+		finish();
+		if (!event.clipboardData) {
+			request('fallback');
+			return;
+		}
+		const text = event.clipboardData.getData('text/plain');
+		if (!text.includes('factory-planner-selection')) return;
+		if (text.length > 2 * 1024 * 1024) request('oversize');
+		else request('paste', text);
+	}, true);
+	window.addEventListener('blur', finish);
+	return bridge;
+})();
 
 (function () {
 	const statusOverlay = document.getElementById('status');
